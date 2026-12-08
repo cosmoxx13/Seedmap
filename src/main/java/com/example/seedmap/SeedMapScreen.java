@@ -6,7 +6,6 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
@@ -32,6 +31,7 @@ public class SeedMapScreen extends Screen {
     // ---- world ----
     private ServerLevel level;
     private long seed;
+    private BiomeCache.Store store;
 
     // ---- view (block coordinates) ----
     private double cx, cz;
@@ -40,22 +40,20 @@ public class SeedMapScreen extends Screen {
     private boolean dragging;
 
     // ---- cached data (written by worker, read by render) ----
-    private record BiomeGrid(ResourceKey<Level> dim, int ox, int oz, int bpc, int cols, int rows, int[] colors) {}
     private record ScanData(ResourceKey<Level> dim, int minCX, int minCZ, int maxCX, int maxCZ, List<StructureScanner.Hit> hits) {}
-    private volatile BiomeGrid biomeGrid;
     private volatile ScanData scan;
-    private volatile boolean biomeBusy, scanBusy;
+    private volatile boolean scanBusy;
     private long lastCheck;
 
     // ---- UI ----
     private EditBox searchBox, xBox, zBox;
     private int featBw = 88, featBh = 18, featTop = 24;
-    private final List<int[]> featRects = new ArrayList<>(); // x,y,w,h per Features.ALL index
+    private final List<int[]> featRects = new ArrayList<>();
     private volatile List<Search.Result> results = List.of();
     private volatile String status = "";
     private static final int ROW_H = 11, LIST_MAX = 12, PANEL_W = 210;
 
-    private int[] marker; // block x,z
+    private int[] marker;
     private String markerBiome = "";
     private List<String> hoverLines = List.of();
 
@@ -76,8 +74,8 @@ public class SeedMapScreen extends Screen {
             cx = mc.player.getX();
             cz = mc.player.getZ();
         }
+        store = BiomeCache.get(level);
 
-        // Dimension buttons + select all/none (top row)
         int x = 6;
         x = dimButton(x, "Overworld", Level.OVERWORLD);
         x = dimButton(x, "Nether", Level.NETHER);
@@ -87,7 +85,6 @@ public class SeedMapScreen extends Screen {
         addRenderableWidget(Button.builder(Component.literal("None"), b -> ENABLED.clear())
             .bounds(x + 40, 4, 36, 16).build());
 
-        // Feature button layout
         featRects.clear();
         int perRow = Math.max(1, (width - 12) / (featBw + 2));
         for (int i = 0; i < Features.ALL.size(); i++) {
@@ -99,7 +96,6 @@ public class SeedMapScreen extends Screen {
         mapL = 6;
         mapR = width - 6;
 
-        // Bottom bar
         int by = height - 22;
         searchBox = new EditBox(font, 6, by, 170, 18, Component.literal("Search"));
         searchBox.setMaxLength(48);
@@ -124,6 +120,12 @@ public class SeedMapScreen extends Screen {
         if (status.isEmpty()) status = "Search a biome, structure or ore (e.g. cherry, village, diamond)";
     }
 
+    @Override
+    public void onClose() {
+        if (store != null) BiomeCache.saveAsync(store);
+        super.onClose();
+    }
+
     private int dimButton(int x, String label, ResourceKey<Level> dim) {
         int w = font.width(label) + 12;
         addRenderableWidget(Button.builder(Component.literal(label), b -> switchDim(dim)).bounds(x, 4, w, 16).build());
@@ -135,8 +137,9 @@ public class SeedMapScreen extends Screen {
         if (server == null) return;
         ServerLevel l = server.getLevel(dim);
         if (l == null) return;
+        if (store != null) BiomeCache.saveAsync(store);
         level = l;
-        biomeGrid = null;
+        store = BiomeCache.get(l);
         scan = null;
         results = List.of();
         marker = null;
@@ -162,14 +165,8 @@ public class SeedMapScreen extends Screen {
     }
 
     // =====================================================================
-    // Background data
     private String biomeAt(int x, int z) {
-        try {
-            var h = level.getBiome(new BlockPos(x, level.getSeaLevel(), z));
-            return h.unwrapKey().map(k -> k.identifier().toString()).orElse("unknown");
-        } catch (Throwable t) {
-            return "unknown";
-        }
+        return BiomeCache.biomeId(level, x, z);
     }
 
     private static String pretty(String id) {
@@ -179,46 +176,41 @@ public class SeedMapScreen extends Screen {
         return sb.toString().trim();
     }
 
+    private static int lodFor(double ppb) {
+        double need = 6.0 / ppb;
+        for (int i = 0; i < BiomeCache.LOD_COUNT; i++) if (BiomeCache.bpc(i) >= need) return i;
+        return BiomeCache.LOD_COUNT - 1;
+    }
+
+    private void queueTiles(BiomeCache.Store st, int lod, double minX, double maxX, double minZ, double maxZ, int margin) {
+        int tb = BiomeCache.T * BiomeCache.bpc(lod);
+        int x0 = Math.floorDiv((int) Math.floor(minX), tb) - margin, x1 = Math.floorDiv((int) Math.floor(maxX), tb) + margin;
+        int z0 = Math.floorDiv((int) Math.floor(minZ), tb) - margin, z1 = Math.floorDiv((int) Math.floor(maxZ), tb) + margin;
+        final int ccx = Math.floorDiv((int) Math.floor(cx), tb), ccz = Math.floorDiv((int) Math.floor(cz), tb);
+        List<int[]> todo = new ArrayList<>();
+        for (int tz = z0; tz <= z1; tz++)
+            for (int tx = x0; tx <= x1; tx++)
+                if (!st.tiles.containsKey(BiomeCache.key(lod, tx, tz))) todo.add(new int[]{tx, tz});
+        todo.sort(Comparator.comparingInt(a -> (a[0] - ccx) * (a[0] - ccx) + (a[1] - ccz) * (a[1] - ccz)));
+        for (int[] t : todo) BiomeCache.request(level, st, lod, t[0], t[1], 64);
+    }
+
     private void ensureData() {
         long now = System.currentTimeMillis();
-        if (now - lastCheck < 120) return;
+        if (now - lastCheck < 100) return;
         lastCheck = now;
 
         double halfW = (mapR - mapL) / 2.0 / ppb, halfH = (mapB - mapT) / 2.0 / ppb;
         double minX = cx - halfW, maxX = cx + halfW, minZ = cz - halfH, maxZ = cz + halfH;
         ResourceKey<Level> dim = level.dimension();
 
-        // --- biome grid ---
-        int bpc = Math.max(4, (int) (Math.round(8 / ppb / 4.0) * 4));
-        var bg = biomeGrid;
-        boolean needBiome = bg == null || bg.dim() != dim || bg.bpc() != bpc
-            || minX < bg.ox() || minZ < bg.oz()
-            || maxX > bg.ox() + (long) bg.cols() * bpc || maxZ > bg.oz() + (long) bg.rows() * bpc;
-        if (needBiome && !biomeBusy) {
-            biomeBusy = true;
-            final ServerLevel lvl = level;
-            final int ox = Math.floorDiv((int) (minX - halfW * 0.5), bpc) * bpc;
-            final int oz = Math.floorDiv((int) (minZ - halfH * 0.5), bpc) * bpc;
-            final int cols = (int) Math.ceil(halfW * 3 / bpc) + 2, rows = (int) Math.ceil(halfH * 3 / bpc) + 2;
-            POOL.execute(() -> {
-                try {
-                    int y = lvl.getSeaLevel();
-                    int[] colors = new int[cols * rows];
-                    Map<Object, Integer> cache = new HashMap<>();
-                    for (int r = 0; r < rows; r++) {
-                        for (int c = 0; c < cols; c++) {
-                            int bx = ox + c * bpc + bpc / 2, bz = oz + r * bpc + bpc / 2;
-                            var h = lvl.getBiome(new BlockPos(bx, y, bz));
-                            colors[r * cols + c] = cache.computeIfAbsent(h, k ->
-                                BiomeColors.of(h.unwrapKey().map(kk -> kk.identifier().toString()).orElse("?")));
-                        }
-                    }
-                    biomeGrid = new BiomeGrid(lvl.dimension(), ox, oz, bpc, cols, rows, colors);
-                } catch (Throwable ignored) {
-                } finally {
-                    biomeBusy = false;
-                }
-            });
+        // --- biome tiles: blurry preview first, then sharp ---
+        var st = store;
+        if (st != null) {
+            int lod = lodFor(ppb);
+            int coarse = Math.min(BiomeCache.LOD_COUNT - 1, lod + 2);
+            queueTiles(st, coarse, minX, maxX, minZ, maxZ, 0);
+            queueTiles(st, lod, minX, maxX, minZ, maxZ, 1);
         }
 
         // --- structure scan (only when zoomed in enough) ---
@@ -272,7 +264,6 @@ public class SeedMapScreen extends Screen {
     }
 
     // =====================================================================
-    // Coordinate helpers
     private int toSx(double bx) { return (int) ((mapL + mapR) / 2.0 + (bx - cx) * ppb); }
     private int toSz(double bz) { return (int) ((mapT + mapB) / 2.0 + (bz - cz) * ppb); }
     private double toBx(double sx) { return cx + (sx - (mapL + mapR) / 2.0) / ppb; }
@@ -289,11 +280,10 @@ public class SeedMapScreen extends Screen {
     // =====================================================================
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
-        g.fill(0, 0, width, height, 0xFFCFE2F0); // Chunkbase-ish light blue page
+        g.fill(0, 0, width, height, 0xFFCFE2F0);
         ensureData();
         hoverLines = List.of();
 
-        // Feature buttons
         for (int i = 0; i < Features.ALL.size(); i++) {
             var c = Features.ALL.get(i);
             int[] r = featRects.get(i);
@@ -305,7 +295,6 @@ public class SeedMapScreen extends Screen {
             g.text(font, font.plainSubstrByWidth(c.label(), r[2] - 22), r[0] + 20, r[1] + 5, on ? 0xFF1B2A38 : 0xFF666666);
         }
 
-        // Map frame + content
         outline(g, mapL - 1, mapT - 1, mapR - mapL + 2, mapB - mapT + 2, 0xFF3A6EA5);
         g.enableScissor(mapL, mapT, mapR, mapB);
         g.fill(mapL, mapT, mapR, mapB, 0xFF1A2430);
@@ -316,10 +305,8 @@ public class SeedMapScreen extends Screen {
         drawPlayerAndMarker(g);
         g.disableScissor();
 
-        // Search results panel
         drawResults(g, mouseX, mouseY);
 
-        // Mouse readout
         if (inMap(mouseX, mouseY)) {
             int bx = (int) Math.floor(toBx(mouseX)), bz = (int) Math.floor(toBz(mouseY));
             String b = pretty(biomeAt(bx, bz));
@@ -331,22 +318,57 @@ public class SeedMapScreen extends Screen {
         }
         g.text(font, "Seed: " + seed, Math.max(260, width - 150), 8, 0xFF1B2A38);
 
-        super.extractRenderState(g, mouseX, mouseY, delta); // vanilla widgets (buttons, boxes)
+        super.extractRenderState(g, mouseX, mouseY, delta);
 
         if (!hoverLines.isEmpty()) drawBox(g, mouseX + 10, mouseY + 6, hoverLines);
         if (marker != null) drawMarkerPopup(g);
     }
 
     private void drawBiomes(GuiGraphicsExtractor g) {
-        var bg = biomeGrid;
-        if (bg == null || bg.dim() != level.dimension()) return;
-        for (int r = 0; r < bg.rows(); r++) {
-            int y1 = toSz(bg.oz() + (long) r * bg.bpc()), y2 = toSz(bg.oz() + (long) (r + 1) * bg.bpc());
+        var st = store;
+        if (st == null) return;
+        int lod = lodFor(ppb);
+        int bpc = BiomeCache.bpc(lod);
+        int tb = BiomeCache.T * bpc;
+        int tx0 = Math.floorDiv((int) Math.floor(toBx(mapL)), tb), tx1 = Math.floorDiv((int) Math.floor(toBx(mapR)), tb);
+        int tz0 = Math.floorDiv((int) Math.floor(toBz(mapT)), tb), tz1 = Math.floorDiv((int) Math.floor(toBz(mapB)), tb);
+        for (int tz = tz0; tz <= tz1; tz++) {
+            for (int tx = tx0; tx <= tx1; tx++) {
+                int[] t = st.tiles.get(BiomeCache.key(lod, tx, tz));
+                if (t != null) {
+                    drawTile(g, t, tx * tb, tz * tb, bpc, tx * tb, tz * tb, tx * tb + tb, tz * tb + tb);
+                    continue;
+                }
+                for (int l = lod + 1; l < BiomeCache.LOD_COUNT; l++) {
+                    int bpcL = BiomeCache.bpc(l);
+                    int tbL = BiomeCache.T * bpcL;
+                    int ctx = Math.floorDiv(tx * tb, tbL), ctz = Math.floorDiv(tz * tb, tbL);
+                    int[] ct = st.tiles.get(BiomeCache.key(l, ctx, ctz));
+                    if (ct != null) {
+                        drawTile(g, ct, ctx * tbL, ctz * tbL, bpcL, tx * tb, tz * tb, tx * tb + tb, tz * tb + tb);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    private void drawTile(GuiGraphicsExtractor g, int[] colors, int ox, int oz, int bpc,
+                          int clipX0, int clipZ0, int clipX1, int clipZ1) {
+        int T = BiomeCache.T;
+        int c0 = Math.max(0, Math.floorDiv(clipX0 - ox, bpc)), c1 = Math.min(T - 1, Math.floorDiv(clipX1 - 1 - ox, bpc));
+        int r0 = Math.max(0, Math.floorDiv(clipZ0 - oz, bpc)), r1 = Math.min(T - 1, Math.floorDiv(clipZ1 - 1 - oz, bpc));
+        for (int r = r0; r <= r1; r++) {
+            int y1 = toSz(oz + r * bpc), y2 = toSz(oz + (r + 1) * bpc);
             if (y2 < mapT || y1 > mapB) continue;
-            for (int c = 0; c < bg.cols(); c++) {
-                int x1 = toSx(bg.ox() + (long) c * bg.bpc()), x2 = toSx(bg.ox() + (long) (c + 1) * bg.bpc());
-                if (x2 < mapL || x1 > mapR) continue;
-                g.fill(x1, y1, x2, y2, bg.colors()[r * bg.cols() + c]);
+            int c = c0;
+            while (c <= c1) {
+                int col = colors[r * T + c];
+                int e = c + 1;
+                while (e <= c1 && colors[r * T + e] == col) e++;
+                int x1 = toSx(ox + c * bpc), x2 = toSx(ox + e * bpc);
+                if (x2 >= mapL && x1 <= mapR) g.fill(x1, y1, x2, y2, col);
+                c = e;
             }
         }
     }
@@ -446,13 +468,11 @@ public class SeedMapScreen extends Screen {
     }
 
     // =====================================================================
-    // Input
     @Override
     public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent ev, boolean doubleClick) {
-        if (super.mouseClicked(ev, doubleClick)) return true; // buttons / edit boxes
+        if (super.mouseClicked(ev, doubleClick)) return true;
         double mx = ev.x(), my = ev.y();
 
-        // feature toggles
         for (int i = 0; i < featRects.size(); i++) {
             int[] r = featRects.get(i);
             if (mx >= r[0] && mx < r[0] + r[2] && my >= r[1] && my < r[1] + r[3]) {
@@ -461,7 +481,6 @@ public class SeedMapScreen extends Screen {
                 return true;
             }
         }
-        // search results
         var list = results;
         int lx = mapR - PANEL_W - 4, ly = mapT + 16;
         for (int i = 0; i < Math.min(LIST_MAX, list.size()); i++) {
@@ -477,7 +496,7 @@ public class SeedMapScreen extends Screen {
             }
         }
         if (inMap(mx, my)) {
-            if (ev.button() == 1) { // right click = marker
+            if (ev.button() == 1) {
                 marker = new int[]{(int) Math.floor(toBx(mx)), (int) Math.floor(toBz(my))};
                 markerBiome = biomeAt(marker[0], marker[1]);
                 return true;
@@ -530,7 +549,11 @@ public class SeedMapScreen extends Screen {
             status = "Copied " + marker[0] + " " + marker[1];
             return true;
         }
-        if (k == InputConstants.KEY_R) { biomeGrid = null; scan = null; return true; }
+        if (k == InputConstants.KEY_R) {
+            if (store != null) store.tiles.clear();
+            scan = null;
+            return true;
+        }
         return super.keyPressed(ev);
     }
 
