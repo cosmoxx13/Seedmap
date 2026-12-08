@@ -3,8 +3,11 @@
   "id": "seedmap",
   "version": "${version}",
   "name": "SeedMap",
-  "description": "In-game Chunkbase-style map: slime chunks and every structure in your current world, using the game's own world generation.",
-  "authors": ["You"],
+  "description": "In-game seed map for single-player: biomes, slime chunks and structures from your world's own generation. Press J to open.",
+  "authors": ["cosmoxx_"],
+  "contact": {
+    "sources": "https://github.com/cosmoxx13/Seedmap"
+  },
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
