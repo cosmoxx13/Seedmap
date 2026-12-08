@@ -1,5 +1,6 @@
 package com.example.seedmap;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -45,14 +46,12 @@ public final class Search {
     }
 
     private static void biomes(ServerLevel level, String q, int cx, int cz, List<Result> out) {
-        var gen = level.getChunkSource().getGenerator();
-        var sampler = level.getChunkSource().getGeneratorState().randomState().sampler();
-        int y = level.getSeaLevel() >> 2;
+        int y = level.getSeaLevel();
         for (int x = cx - RANGE; x <= cx + RANGE; x += 16) {
             for (int z = cz - RANGE; z <= cz + RANGE; z += 16) {
-                var holder = gen.getBiomeSource().getNoiseBiome(x >> 2, y, z >> 2, sampler);
+                var holder = level.getBiome(new BlockPos(x, y, z));
                 String id = holder.unwrapKey().map(k -> k.identifier().toString()).orElse("");
-                if (id.contains(q)) out.add(new Result("biome", id, x, level.getSeaLevel(), z, dist(x, z, cx, cz)));
+                if (id.contains(q)) out.add(new Result("biome", id, x, y, z, dist(x, z, cx, cz)));
             }
         }
     }
