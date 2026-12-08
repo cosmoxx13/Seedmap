@@ -177,7 +177,7 @@ public class SeedMapScreen extends Screen {
     }
 
     private static int lodFor(double ppb) {
-        double need = 6.0 / ppb;
+        double need = 4.0 / ppb;
         for (int i = 0; i < BiomeCache.LOD_COUNT; i++) if (BiomeCache.bpc(i) >= need) return i;
         return BiomeCache.LOD_COUNT - 1;
     }
@@ -192,7 +192,7 @@ public class SeedMapScreen extends Screen {
             for (int tx = x0; tx <= x1; tx++)
                 if (!st.tiles.containsKey(BiomeCache.key(lod, tx, tz))) todo.add(new int[]{tx, tz});
         todo.sort(Comparator.comparingInt(a -> (a[0] - ccx) * (a[0] - ccx) + (a[1] - ccz) * (a[1] - ccz)));
-        for (int[] t : todo) BiomeCache.request(level, st, lod, t[0], t[1], 64);
+        for (int[] t : todo) BiomeCache.request(level, st, lod, t[0], t[1], 128);
     }
 
     private void ensureData() {
@@ -213,11 +213,12 @@ public class SeedMapScreen extends Screen {
             queueTiles(st, lod, minX, maxX, minZ, maxZ, 1);
         }
 
-        // --- structure scan (only when zoomed in enough) ---
+        // --- structure scan (clamped around the map centre) ---
         if (structuresVisible()) {
             var sd = scan;
-            int vMinCX = Math.floorDiv((int) minX, 16), vMaxCX = Math.floorDiv((int) maxX, 16);
-            int vMinCZ = Math.floorDiv((int) minZ, 16), vMaxCZ = Math.floorDiv((int) maxZ, 16);
+            int midCX = Math.floorDiv((int) cx, 16), midCZ = Math.floorDiv((int) cz, 16);
+            int vMinCX = Math.max(Math.floorDiv((int) minX, 16), midCX - 200), vMaxCX = Math.min(Math.floorDiv((int) maxX, 16), midCX + 200);
+            int vMinCZ = Math.max(Math.floorDiv((int) minZ, 16), midCZ - 200), vMaxCZ = Math.min(Math.floorDiv((int) maxZ, 16), midCZ + 200);
             boolean needScan = sd == null || sd.dim() != dim
                 || vMinCX < sd.minCX() || vMaxCX > sd.maxCX() || vMinCZ < sd.minCZ() || vMaxCZ > sd.maxCZ();
             if (needScan && !scanBusy) {
@@ -239,7 +240,11 @@ public class SeedMapScreen extends Screen {
     }
 
     private boolean structuresVisible() {
-        return (mapR - mapL) / ppb <= 5000 && (mapB - mapT) / ppb <= 5000;
+        return true;
+    }
+
+    private boolean farZoom() {
+        return (mapR - mapL) / ppb > 5000 || (mapB - mapT) / ppb > 5000;
     }
 
     private void doSearch() {
@@ -392,10 +397,6 @@ public class SeedMapScreen extends Screen {
     }
 
     private void drawStructures(GuiGraphicsExtractor g, int mouseX, int mouseY) {
-        if (!structuresVisible()) {
-            g.text(font, "Zoom in to see structures", mapL + 6, mapT + 6, 0xFFFFD27F);
-            return;
-        }
         var sd = scan;
         if (sd == null || sd.dim() != level.dimension()) {
             g.text(font, "Scanning structures...", mapL + 6, mapT + 6, 0xFFFFD27F);
@@ -405,6 +406,7 @@ public class SeedMapScreen extends Screen {
         for (var h : sd.hits()) {
             var cat = Features.forStructure(h.id());
             if (!ENABLED.contains(cat.key())) continue;
+            if (farZoom() && !(h.id().contains("stronghold") || h.id().contains("mansion"))) continue;
             int bx = h.chunkX() * 16 + 8, bz = h.chunkZ() * 16 + 8;
             int px = toSx(bx), py = toSz(bz);
             if (px < mapL - 8 || px > mapR + 8 || py < mapT - 8 || py > mapB + 8) continue;
@@ -496,7 +498,7 @@ public class SeedMapScreen extends Screen {
             }
         }
         if (inMap(mx, my)) {
-            if (ev.button() == 1) {
+            if (ev.button() == 0) {
                 marker = new int[]{(int) Math.floor(toBx(mx)), (int) Math.floor(toBz(my))};
                 markerBiome = biomeAt(marker[0], marker[1]);
                 return true;
@@ -525,7 +527,7 @@ public class SeedMapScreen extends Screen {
     public boolean mouseScrolled(double mx, double my, double sx, double sy) {
         if (!inMap(mx, my)) return super.mouseScrolled(mx, my, sx, sy);
         double wx = toBx(mx), wz = toBz(my);
-        ppb = Math.max(0.03, Math.min(12, ppb * (sy > 0 ? 1.2 : 1 / 1.2)));
+        ppb = Math.max(0.01, Math.min(12, ppb * (sy > 0 ? 1.2 : 1 / 1.2)));
         cx = wx - (mx - (mapL + mapR) / 2.0) / ppb;
         cz = wz - (my - (mapT + mapB) / 2.0) / ppb;
         return true;
