@@ -17,7 +17,7 @@ public final class BiomeCache {
     private BiomeCache() {}
 
     public static final int T = 32;
-    private static final int[] LODS = {4, 8, 16, 32, 64, 128, 256, 512};
+    private static final int[] LODS = {4, 8, 16, 32, 64, 128, 256, 512, 1024};
     public static final int LOD_COUNT = LODS.length;
     private static final int VERSION = 1;
 
@@ -113,7 +113,7 @@ public final class BiomeCache {
     public static void prefetch(ServerLevel lvl, double px, double pz) {
         Store s = get(lvl);
         if (!s.loaded) return;
-        int[][] specs = {{2, 2}, {4, 1}};
+        int[][] specs = {{1, 3}, {3, 2}, {5, 1}};
         for (int[] spec : specs) {
             int lod = spec[0], r = spec[1];
             int tb = T * LODS[lod];
