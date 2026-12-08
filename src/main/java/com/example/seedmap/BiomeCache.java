@@ -69,9 +69,7 @@ public final class BiomeCache {
 
     // ---- biome lookup (fast, no main-thread hop) ----
     private static Holder<Biome> biome(ServerLevel lvl, int x, int z) {
-        var cs = lvl.getChunkSource();
-        return cs.getGenerator().getBiomeSource()
-            .getNoiseBiome(x >> 2, lvl.getSeaLevel() >> 2, z >> 2, cs.randomState().sampler());
+        return lvl.getUncachedNoiseBiome(x >> 2, lvl.getSeaLevel() >> 2, z >> 2);
     }
 
     public static String biomeId(ServerLevel lvl, int x, int z) {
