@@ -7,7 +7,6 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
-import org.lwjgl.glfw.GLFW;
 
 public class SeedMapClient implements ClientModInitializer {
     public static final String MOD_ID = "seedmap";
@@ -17,16 +16,16 @@ public class SeedMapClient implements ClientModInitializer {
     public void onInitializeClient() {
         KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "main"));
         openKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.seedmap.open", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_J, category));
+            new KeyMapping("key.seedmap.open", InputConstants.Type.KEYBOARD, InputConstants.KEY_J, category));
 
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (openKey.consumeClick()) {
                 if (mc.level != null && mc.getSingleplayerServer() != null) {
-                    mc.setScreen(new SeedMapScreen());
+                    mc.gui.setScreen(new SeedMapScreen());
                 } else if (mc.player != null) {
-                    mc.player.displayClientMessage(
+                    mc.player.sendOverlayMessage(
                         net.minecraft.network.chat.Component.literal(
-                            "SeedMap needs a single-player world (it uses the integrated server's world generation)."), false);
+                            "SeedMap needs a single-player world (it uses the integrated server's world generation)."));
                 }
             }
         });
