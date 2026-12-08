@@ -35,4 +35,17 @@ public final class StructureScanner {
                     Holder<net.minecraft.world.level.biome.Biome> biome =
                         level.getBiome(new BlockPos(bx, level.getSeaLevel(), bz));
                     for (StructureSet.StructureSelectionEntry entry : set.structures()) {
-                        Structure s =
+                        Structure s = entry.structure().value();
+                        if (s.biomes().contains(biome)) {
+                            String id = entry.structure().unwrapKey()
+                                .map(k -> k.identifier().toString()).orElse("unknown");
+                            out.add(new Hit(cx, cz, id));
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        return out;
+    }
+}
