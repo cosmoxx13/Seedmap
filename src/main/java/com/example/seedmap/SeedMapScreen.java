@@ -1,15 +1,16 @@
 package com.example.seedmap;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
-import org.lwjgl.glfw.GLFW;
 
 import java.util.*;
 import java.util.concurrent.ExecutorService;
@@ -146,7 +147,7 @@ public class SeedMapScreen extends Screen {
 
     private void openKeybinds() {
         Minecraft mc = Minecraft.getInstance();
-        mc.setScreen(new net.minecraft.client.gui.screens.options.controls.KeyBindsScreen(this, mc.options));
+        mc.gui.setScreen(new net.minecraft.client.gui.screens.options.controls.KeyBindsScreen(this, mc.options));
     }
 
     private void goTo() {
@@ -164,9 +165,7 @@ public class SeedMapScreen extends Screen {
     // Background data
     private String biomeAt(int x, int z) {
         try {
-            var gen = level.getChunkSource().getGenerator();
-            var sampler = level.getChunkSource().getGeneratorState().randomState().sampler();
-            var h = gen.getBiomeSource().getNoiseBiome(x >> 2, level.getSeaLevel() >> 2, z >> 2, sampler);
+            var h = level.getBiome(new BlockPos(x, level.getSeaLevel(), z));
             return h.unwrapKey().map(k -> k.identifier().toString()).orElse("unknown");
         } catch (Throwable t) {
             return "unknown";
@@ -203,15 +202,13 @@ public class SeedMapScreen extends Screen {
             final int cols = (int) Math.ceil(halfW * 3 / bpc) + 2, rows = (int) Math.ceil(halfH * 3 / bpc) + 2;
             POOL.execute(() -> {
                 try {
-                    var gen = lvl.getChunkSource().getGenerator();
-                    var sampler = lvl.getChunkSource().getGeneratorState().randomState().sampler();
-                    int y = lvl.getSeaLevel() >> 2;
+                    int y = lvl.getSeaLevel();
                     int[] colors = new int[cols * rows];
                     Map<Object, Integer> cache = new HashMap<>();
                     for (int r = 0; r < rows; r++) {
                         for (int c = 0; c < cols; c++) {
                             int bx = ox + c * bpc + bpc / 2, bz = oz + r * bpc + bpc / 2;
-                            var h = gen.getBiomeSource().getNoiseBiome(bx >> 2, y, bz >> 2, sampler);
+                            var h = lvl.getBiome(new BlockPos(bx, y, bz));
                             colors[r * cols + c] = cache.computeIfAbsent(h, k ->
                                 BiomeColors.of(h.unwrapKey().map(kk -> kk.identifier().toString()).orElse("?")));
                         }
@@ -282,7 +279,7 @@ public class SeedMapScreen extends Screen {
     private double toBz(double sz) { return cz + (sz - (mapT + mapB) / 2.0) / ppb; }
     private boolean inMap(double mx, double my) { return mx >= mapL && mx < mapR && my >= mapT && my < mapB; }
 
-    private static void outline(GuiGraphics g, int x, int y, int w, int h, int color) {
+    private static void outline(GuiGraphicsExtractor g, int x, int y, int w, int h, int color) {
         g.fill(x, y, x + w, y + 1, color);
         g.fill(x, y + h - 1, x + w, y + h, color);
         g.fill(x, y, x + 1, y + h, color);
@@ -291,7 +288,7 @@ public class SeedMapScreen extends Screen {
 
     // =====================================================================
     @Override
-    public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
+    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
         g.fill(0, 0, width, height, 0xFFCFE2F0); // Chunkbase-ish light blue page
         ensureData();
         hoverLines = List.of();
@@ -304,8 +301,8 @@ public class SeedMapScreen extends Screen {
             boolean over = mouseX >= r[0] && mouseX < r[0] + r[2] && mouseY >= r[1] && mouseY < r[1] + r[3];
             g.fill(r[0], r[1], r[0] + r[2], r[1] + r[3], on ? (over ? 0xFFEAF4FB : 0xFFDCEAF5) : 0xFFBFC9D1);
             outline(g, r[0], r[1], r[2], r[3], on ? 0xFF4A90D9 : 0xFF8A949C);
-            g.renderItem(c.stack(), r[0] + 2, r[1] + 1);
-            g.drawString(font, font.plainSubstrByWidth(c.label(), r[2] - 22), r[0] + 20, r[1] + 5, on ? 0xFF1B2A38 : 0xFF666666);
+            g.fakeItem(c.stack(), r[0] + 2, r[1] + 1);
+            g.text(font, font.plainSubstrByWidth(c.label(), r[2] - 22), r[0] + 20, r[1] + 5, on ? 0xFF1B2A38 : 0xFF666666);
         }
 
         // Map frame + content
@@ -330,17 +327,17 @@ public class SeedMapScreen extends Screen {
                 + (level.dimension() == Level.OVERWORLD && SlimeUtil.isSlimeChunk(seed, Math.floorDiv(bx, 16), Math.floorDiv(bz, 16)) ? "  (slime chunk)" : "");
             int tw = font.width(t) + 8;
             g.fill(mapL + 2, mapB - 14, mapL + 2 + tw, mapB - 2, 0xCC000000);
-            g.drawString(font, t, mapL + 6, mapB - 12, 0xFFFFFFFF);
+            g.text(font, t, mapL + 6, mapB - 12, 0xFFFFFFFF);
         }
-        g.drawString(font, "Seed: " + seed, Math.max(260, width - 150), 8, 0xFF1B2A38);
+        g.text(font, "Seed: " + seed, Math.max(260, width - 150), 8, 0xFF1B2A38);
 
-        super.render(g, mouseX, mouseY, delta); // vanilla widgets (buttons, boxes)
+        super.extractRenderState(g, mouseX, mouseY, delta); // vanilla widgets (buttons, boxes)
 
         if (!hoverLines.isEmpty()) drawBox(g, mouseX + 10, mouseY + 6, hoverLines);
         if (marker != null) drawMarkerPopup(g);
     }
 
-    private void drawBiomes(GuiGraphics g) {
+    private void drawBiomes(GuiGraphicsExtractor g) {
         var bg = biomeGrid;
         if (bg == null || bg.dim() != level.dimension()) return;
         for (int r = 0; r < bg.rows(); r++) {
@@ -354,7 +351,7 @@ public class SeedMapScreen extends Screen {
         }
     }
 
-    private void drawSlime(GuiGraphics g) {
+    private void drawSlime(GuiGraphicsExtractor g) {
         if (!ENABLED.contains("slime") || level.dimension() != Level.OVERWORLD || ppb * 16 < 2) return;
         int c0 = Math.floorDiv((int) toBx(mapL), 16) - 1, c1 = Math.floorDiv((int) toBx(mapR), 16) + 1;
         int z0 = Math.floorDiv((int) toBz(mapT), 16) - 1, z1 = Math.floorDiv((int) toBz(mapB), 16) + 1;
@@ -364,7 +361,7 @@ public class SeedMapScreen extends Screen {
                     g.fill(toSx(c * 16), toSz(z * 16), toSx(c * 16 + 16), toSz(z * 16 + 16), 0xB033D140);
     }
 
-    private void drawGrid(GuiGraphics g) {
+    private void drawGrid(GuiGraphicsExtractor g) {
         if (ppb * 16 < 6) return;
         int c0 = Math.floorDiv((int) toBx(mapL), 16), c1 = Math.floorDiv((int) toBx(mapR), 16) + 1;
         int z0 = Math.floorDiv((int) toBz(mapT), 16), z1 = Math.floorDiv((int) toBz(mapB), 16) + 1;
@@ -372,14 +369,14 @@ public class SeedMapScreen extends Screen {
         for (int z = z0; z <= z1; z++) g.fill(mapL, toSz(z * 16), mapR, toSz(z * 16) + 1, 0x33FFFFFF);
     }
 
-    private void drawStructures(GuiGraphics g, int mouseX, int mouseY) {
+    private void drawStructures(GuiGraphicsExtractor g, int mouseX, int mouseY) {
         if (!structuresVisible()) {
-            g.drawString(font, "Zoom in to see structures", mapL + 6, mapT + 6, 0xFFFFD27F);
+            g.text(font, "Zoom in to see structures", mapL + 6, mapT + 6, 0xFFFFD27F);
             return;
         }
         var sd = scan;
         if (sd == null || sd.dim() != level.dimension()) {
-            g.drawString(font, "Scanning structures...", mapL + 6, mapT + 6, 0xFFFFD27F);
+            g.text(font, "Scanning structures...", mapL + 6, mapT + 6, 0xFFFFD27F);
             return;
         }
         int drawn = 0;
@@ -392,13 +389,13 @@ public class SeedMapScreen extends Screen {
             if (++drawn > 600) break;
             g.fill(px - 9, py - 9, px + 9, py + 9, 0xCC000000);
             outline(g, px - 9, py - 9, 18, 18, 0xFFFFFFFF);
-            g.renderItem(cat.stack(), px - 8, py - 8);
+            g.fakeItem(cat.stack(), px - 8, py - 8);
             if (Math.abs(mouseX - px) <= 9 && Math.abs(mouseY - py) <= 9 && inMap(mouseX, mouseY))
                 hoverLines = List.of(pretty(h.id()), "X: " + bx + "  Z: " + bz);
         }
     }
 
-    private void drawPlayerAndMarker(GuiGraphics g) {
+    private void drawPlayerAndMarker(GuiGraphicsExtractor g) {
         var p = Minecraft.getInstance().player;
         if (p != null && p.level().dimension() == level.dimension()) {
             int px = toSx(p.getX()), py = toSz(p.getZ());
@@ -413,29 +410,29 @@ public class SeedMapScreen extends Screen {
         }
     }
 
-    private void drawMarkerPopup(GuiGraphics g) {
+    private void drawMarkerPopup(GuiGraphicsExtractor g) {
         int px = toSx(marker[0]), py = toSz(marker[1]);
         if (!inMap(px, py)) return;
         drawBox(g, Math.min(px + 8, mapR - 150), Math.max(mapT + 2, py - 50),
             List.of("Marker  (press C to copy)", "X: " + marker[0] + "  Z: " + marker[1], "Biome: " + pretty(markerBiome)));
     }
 
-    private void drawBox(GuiGraphics g, int x, int y, List<String> lines) {
+    private void drawBox(GuiGraphicsExtractor g, int x, int y, List<String> lines) {
         int w = 0;
         for (var l : lines) w = Math.max(w, font.width(l));
         w += 10;
         int h = lines.size() * 11 + 6;
         g.fill(x, y, x + w, y + h, 0xF0FFFFFF);
         outline(g, x, y, w, h, 0xFF3A6EA5);
-        for (int i = 0; i < lines.size(); i++) g.drawString(font, lines.get(i), x + 5, y + 4 + i * 11, 0xFF1B2A38);
+        for (int i = 0; i < lines.size(); i++) g.text(font, lines.get(i), x + 5, y + 4 + i * 11, 0xFF1B2A38);
     }
 
-    private void drawResults(GuiGraphics g, int mouseX, int mouseY) {
+    private void drawResults(GuiGraphicsExtractor g, int mouseX, int mouseY) {
         var list = results;
         int lx = mapR - PANEL_W - 4, ly = mapT + 4;
         if (list.isEmpty() && (status.isEmpty())) return;
         g.fill(lx, ly, lx + PANEL_W, ly + 12, 0xDD000000);
-        g.drawString(font, font.plainSubstrByWidth(status, PANEL_W - 6), lx + 3, ly + 2, 0xFF9AD0FF);
+        g.text(font, font.plainSubstrByWidth(status, PANEL_W - 6), lx + 3, ly + 2, 0xFF9AD0FF);
         for (int i = 0; i < Math.min(LIST_MAX, list.size()); i++) {
             var r = list.get(i);
             int rowY = ly + 12 + i * ROW_H;
@@ -444,7 +441,7 @@ public class SeedMapScreen extends Screen {
             String id = pretty(r.id());
             String y = r.kind().equals("ore") ? "," + r.y() : "";
             String line = id + "  " + r.x() + y + "," + r.z() + "  (" + r.dist() + "m)";
-            g.drawString(font, font.plainSubstrByWidth(line, PANEL_W - 6), lx + 3, rowY + 1, 0xFFFFFFFF);
+            g.text(font, font.plainSubstrByWidth(line, PANEL_W - 6), lx + 3, rowY + 1, 0xFFFFFFFF);
         }
     }
 
@@ -521,19 +518,19 @@ public class SeedMapScreen extends Screen {
         boolean typing = (searchBox != null && searchBox.isFocused())
             || (xBox != null && xBox.isFocused()) || (zBox != null && zBox.isFocused());
         if (typing) {
-            if (k == GLFW.GLFW_KEY_ENTER || k == GLFW.GLFW_KEY_KP_ENTER) {
+            if (k == InputConstants.KEY_RETURN || k == InputConstants.KEY_NUMPADENTER) {
                 if (searchBox.isFocused()) doSearch(); else goTo();
                 return true;
             }
             return super.keyPressed(ev);
         }
         if (SeedMapClient.openKey != null && SeedMapClient.openKey.matches(ev)) { onClose(); return true; }
-        if (k == GLFW.GLFW_KEY_C && marker != null) {
+        if (k == InputConstants.KEY_C && marker != null) {
             Minecraft.getInstance().keyboardHandler.setClipboard(marker[0] + " " + marker[1]);
             status = "Copied " + marker[0] + " " + marker[1];
             return true;
         }
-        if (k == GLFW.GLFW_KEY_R) { biomeGrid = null; scan = null; return true; }
+        if (k == InputConstants.KEY_R) { biomeGrid = null; scan = null; return true; }
         return super.keyPressed(ev);
     }
 
